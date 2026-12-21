@@ -136,6 +136,13 @@ def _hotkey_label_for_ui(value: str, ui_language: str) -> str:
 def _copy_runtime_config(config):
     copied = RuntimeConfig(
         setup_completed=bool(getattr(config, "setup_completed", False)),
+        mode=getattr(config, "mode", "standalone"),
+        server_host=getattr(config, "server_host", "127.0.0.1"),
+        server_port=getattr(config, "server_port", 8766),
+        bind_host=getattr(config, "bind_host", "127.0.0.1"),
+        auth_token=getattr(config, "auth_token", ""),
+        max_clients=getattr(config, "max_clients", 4),
+        forward_audio=bool(getattr(config, "forward_audio", False)),
         first_subtitle_at=getattr(config, "first_subtitle_at", ""),
         first_translation_at=getattr(config, "first_translation_at", ""),
         subtitle_check_completed=bool(getattr(config, "subtitle_check_completed", False)),

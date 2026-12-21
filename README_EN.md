@@ -34,6 +34,8 @@ Basic usage statistics are always on. You can turn off detailed statistics in Se
 
 [User guide](docs/en/guide.md) · [API and model settings](docs/en/guide.md#translation-and-configuration) · [Run from source](docs/en/guide.md#run-from-source) · [Report an issue](https://github.com/zxbb1190/VoxGo_game_voice_trans/issues) · [Community](https://voxgo.cn/en/#community)
 
+For two-PC local-network operation, see the [client/server mode guide](docs/distributed-mode.md).
+
 Issues and pull requests are welcome. The demo pairs VoxGo subtitle captures from Windows with a Xonotic gameplay still. [Image credits and license](docs/en/guide.md#demo-image-credits)
 
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/zxbb1190/badge.svg)](https://hub.xerj.org/contributors/zxbb1190)

@@ -21,6 +21,9 @@ class BackendStartupTests(unittest.TestCase):
     def owner(self,source='en',target='zh',language='zh-CN'):
         owner=VoxGoApp.__new__(VoxGoApp)
         owner.config=default_app_config()
+        owner._operating_mode=owner.config.app.mode
+        owner._forward_client_audio=owner.config.app.forward_audio
+        owner._distributed=None
         owner.config.translation.source_lang=source;owner.config.translation.target_lang=target
         owner.config.app.language=language
         owner._stopping=False;owner._running=False;owner._paused=False;owner._audio_timer=None

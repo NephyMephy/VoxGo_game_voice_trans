@@ -4,6 +4,7 @@
 """
 
 import argparse
+from collections import OrderedDict
 from functools import cached_property, partial
 import os
 import signal
@@ -59,6 +60,7 @@ from voxgo.config.schema import (
     RuntimeConfig,
 )
 from voxgo.mobile.runtime import MobileRuntime
+from voxgo.distributed import DistributedRuntime
 from voxgo.update.runtime import UpdateRuntime
 from voxgo.runtime.banner import print_startup_banner
 from voxgo.runtime.cuda_runtime import (
@@ -121,6 +123,13 @@ class VoxGoApp:
             lambda: self._stopping,
             on_view_connected=lambda: self._analytics_call("record_mobile_view_connected"),
         )
+        self._distributed = None
+        self._operating_mode = self.config.app.mode
+        self._forward_client_audio = bool(self.config.app.forward_audio)
+        self._remote_subtitle_ids = OrderedDict()
+        self._remote_pending_ids = OrderedDict()
+        self._distributed_connected = False
+        self._network_rtt_ms = None
         self._qt_app = None
         self._tray = TrayController(self)
         self._settings_controller = OverlaySettingsController(self)
@@ -497,8 +506,13 @@ class VoxGoApp:
             return
         if self._overlay:
             from voxgo.ui.chinese_text import recognition_display_text
+            display_text = recognition_display_text(event.text, source_lang)
             self._overlay.add_translation_with_id(
-                event.trace_id, recognition_display_text(event.text, source_lang), "...正在翻译")
+                event.trace_id, display_text, "...正在翻译")
+        else:
+            display_text = event.text
+        if self._operating_mode == "server" and self._distributed:
+            self._distributed.emit_subtitle("subtitle.partial", event.trace_id, display_text, "")
         experience = getattr(self, "_first_success", None)
         if experience:
             experience.transcript_received.emit(
@@ -528,11 +542,14 @@ class VoxGoApp:
         if (self._session.accepts(event.language_revision) and self._overlay
                 and event.trace_id in self._latency_traces):
             self._overlay.preview_translation(event.trace_id, event.text)
+        if self._operating_mode == "server" and self._distributed:
+            self._distributed.emit_subtitle("subtitle.partial", event.trace_id, "", event.text)
 
     def _handle_translation_ready(self, event: TranslationReady):
         if not self._accept_event(event):
             return
         event_revision = getattr(event, "language_revision", 0)
+        trace = self._latency_traces.get(event.trace_id)
         translated = event.translated
         is_notice = translated.startswith("[翻译") or translated.startswith("[未翻译]")
         experience = getattr(self, "_first_success", None)
@@ -566,6 +583,154 @@ class VoxGoApp:
             from voxgo.ui.chinese_text import recognition_display_text
             self._broadcast_to_mobile(recognition_display_text(event.original, event.source_lang),
                                       translated, event.trace_id)
+        if self._operating_mode == "server" and self._distributed and not is_notice:
+            from voxgo.ui.chinese_text import recognition_display_text
+            end_to_end_ms = None
+            if trace and trace.translation_finished_at:
+                end_to_end_ms = max(
+                    0.0, (trace.translation_finished_at - trace.speech_detected_at) * 1000,
+                )
+            self._distributed.emit_subtitle(
+                "subtitle.final", event.trace_id,
+                recognition_display_text(event.original, event.source_lang), translated,
+                latency_ms=end_to_end_ms,
+            )
+
+    def _handle_distributed_message(self, message):
+        message_type = message.get("type")
+        if message_type == "connection.status":
+            connected = bool(message.get("connected"))
+            if connected != self._distributed_connected:
+                self._distributed_connected = connected
+                if not connected:
+                    for segment_id in tuple(self._remote_pending_ids):
+                        if self._overlay:
+                            self._overlay.remove_translation(segment_id)
+                    self._remote_pending_ids.clear()
+                if self._overlay:
+                    self._overlay.set_network_status(
+                        connected,
+                        message.get("message", ""),
+                    )
+            return
+        if message_type == "connected":
+            if self._distributed_connected and self._overlay:
+                self._overlay.set_network_status(True, "")
+            return
+        if message_type == "control.result":
+            if not message.get("ok"):
+                self._notify_user("远程服务器控制失败", message.get("message", ""), "错误")
+            return
+        if message_type == "pong":
+            latency = message.get("latency_ms")
+            if isinstance(latency, (int, float)) and self._overlay:
+                self._network_rtt_ms = latency
+                self._overlay.set_network_status(
+                    True, self._network_status_text(),
+                )
+            return
+        if message_type == "error":
+            self._notify_user("远程服务器消息", message.get("message", "Unknown error"), "错误")
+            return
+        if message_type not in ("subtitle.partial", "subtitle.final") or not self._overlay:
+            return
+
+        segment_id = message["segment_id"]
+        original = message["original"]
+        translated = message["translated"]
+        if message_type == "subtitle.partial":
+            if self._remember_remote_subtitle(segment_id):
+                self._remote_pending_ids[segment_id] = None
+                if len(self._remote_pending_ids) > 64:
+                    old_id, _ = self._remote_pending_ids.popitem(last=False)
+                    self._remote_subtitle_ids.pop(old_id, None)
+                    self._overlay.remove_translation(old_id)
+                self._overlay.add_translation_with_id(segment_id, original, translated or "...正在翻译")
+            elif translated:
+                self._overlay.update_translation(segment_id, translated, copyable=False)
+            return
+
+        if self._remember_remote_subtitle(segment_id):
+            self._overlay.add_translation_with_id(segment_id, original, translated)
+        self._remote_pending_ids.pop(segment_id, None)
+        self._overlay.update_translation(segment_id, translated, copyable=True)
+        latency = message.get("translation_latency_ms")
+        if isinstance(latency, (int, float)) and 0 <= latency <= 3600000:
+            self._overlay.set_network_status(True, self._network_status_text(latency))
+
+    def _network_status_text(self, translation_latency=None):
+        pieces = []
+        if self._network_rtt_ms is not None:
+            pieces.append(f"RTT {self._network_rtt_ms:.0f} ms")
+        if translation_latency is not None:
+            pieces.append(f"Server end-to-end {translation_latency:.0f} ms")
+        return " · ".join(pieces)
+
+    def _remember_remote_subtitle(self, segment_id):
+        if segment_id in self._remote_subtitle_ids:
+            self._remote_subtitle_ids.move_to_end(segment_id)
+            return False
+        self._remote_subtitle_ids[segment_id] = None
+        if len(self._remote_subtitle_ids) > 256:
+            self._remote_subtitle_ids.popitem(last=False)
+        return True
+
+    def _start_distributed_services(self):
+        mode = self._operating_mode
+        if mode not in ("client", "server"):
+            return
+        self._distributed = DistributedRuntime(
+            mode,
+            bind_host=self.config.app.bind_host,
+            host=self.config.app.server_host,
+            port=self.config.app.server_port,
+            token=self.config.app.auth_token,
+            max_clients=self.config.app.max_clients,
+            on_message=partial(self._dispatch, self._handle_distributed_message),
+            on_audio=self._on_remote_audio,
+            on_control=partial(self._dispatch, self._handle_remote_control),
+        )
+        try:
+            self._distributed.start()
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._notify_user("VoxGo 网络服务未启动", str(exc), "错误")
+            logger.warning("Distributed service startup failed: {}", type(exc).__name__)
+
+    def _on_remote_audio(self, client_id, segment):
+        if self._operating_mode == "server" and self._running and not self._paused and not self._stopping:
+            self._on_speech_detected(segment)
+
+    def _handle_remote_control(self, client_id, request):
+        action = request.get("action")
+        if action == "pause":
+            if not self._paused:
+                self._toggle_translation()
+            if self._distributed and self._distributed.server:
+                self._distributed.server.emit_control_result(client_id, True, "Translation paused")
+            return
+        if action == "resume":
+            if self._paused:
+                self._toggle_translation()
+            if self._distributed and self._distributed.server:
+                self._distributed.server.emit_control_result(client_id, True, "Translation resumed")
+            return
+        if action == "set_languages":
+            from voxgo.languages import LANGUAGE_NAMES, normalize_language_code
+            source = normalize_language_code(request.get("source", ""), "")
+            target = normalize_language_code(request.get("target", ""), "")
+            if source not in LANGUAGE_NAMES or target not in LANGUAGE_NAMES or source == target:
+                if self._distributed and self._distributed.server:
+                    self._distributed.server.emit_control_result(client_id, False, "Unsupported language direction")
+                return
+            self.config.translation.source_lang = source
+            self.config.translation.target_lang = target
+            self._sync_language_flow()
+            self._refresh_cached_settings()
+            self._save_user_settings()
+            if self._overlay:
+                self._overlay._sync_language_controls()
+            if self._distributed and self._distributed.server:
+                self._distributed.server.emit_control_result(client_id, True, "Language direction updated")
 
     def _notify_model_download_progress(self, progress: ModelDownloadProgress):
         if getattr(self, "_stopping", False):
@@ -713,6 +878,10 @@ class VoxGoApp:
         self._pending_notices.clear()
 
     def _on_speech_detected(self, speech_segment):
+        if self._operating_mode == "client":
+            if self._forward_client_audio and self._distributed and not self._paused:
+                self._distributed.send_audio(speech_segment)
+            return
         self._speech_pipeline.on_speech_detected(speech_segment)
 
     def _start_speech_worker(self):
@@ -776,6 +945,8 @@ class VoxGoApp:
         if getattr(self, "_stopping", False):
             return
         self._session.toggle_pause()
+        if self._operating_mode == "client" and self._distributed:
+            self._distributed.send_control("pause" if self._paused else "resume")
         self._sync_analytics_activity()
         logger.info(f"翻译{'暂停' if self._paused else '恢复'}")
         if self._overlay:
@@ -1046,6 +1217,8 @@ class VoxGoApp:
             self.config.translation = translation_snapshot(edited)
         configure_proxy(self.config.translation)
         self._setup_attempted = True
+        self._operating_mode = self.config.app.mode
+        self._forward_client_audio = bool(self.config.app.forward_audio)
         self._sync_language_flow()
         self._sync_whisper_vad_limit()
         self.config.app.setup_completed = True
@@ -1063,8 +1236,9 @@ class VoxGoApp:
                     "Settings Not Saved" if saved is False else "Settings Saved"),
             ui_text(
                 ui_language,
-                "正在后台加载语音识别和翻译服务",
-                "Loading speech recognition and translation services in the background",
+                "客户端正在连接字幕服务器" if self._operating_mode == "client" else "正在后台加载语音识别和翻译服务",
+                "Client is connecting to the subtitle server" if self._operating_mode == "client"
+                else "Loading speech recognition and translation services in the background",
             ),
             ui_text(ui_language, "状态", "Status"),
         )
@@ -1129,6 +1303,8 @@ class VoxGoApp:
         speech_stopped = attempt("speech", self._stop_speech_worker)
         attempt("hotkeys", self._remove_hotkeys)
         attempt("mobile", self._mobile.stop)
+        if self._distributed:
+            attempt("distributed network", self._distributed.stop)
         startup = self._startup_thread
         if startup and startup.is_alive():
             startup.join(timeout=3)
@@ -1296,6 +1472,18 @@ class VoxGoApp:
     ):
         if self._stopping:
             return
+        previous_network = tuple(
+            getattr(self.config.app, name, default)
+            for name, default in (
+                ("mode", "standalone"), ("server_host", "127.0.0.1"),
+                ("server_port", 8766), ("bind_host", "127.0.0.1"),
+                ("auth_token", ""), ("forward_audio", False),
+            )
+        )
+        previous_language = (
+            self.config.translation.source_lang,
+            self.config.translation.target_lang,
+        )
         self._settings_controller.apply(
             overlay_config,
             hotkey_config,
@@ -1305,6 +1493,29 @@ class VoxGoApp:
             app_config,
             update_config,
         )
+        current_network = tuple(
+            getattr(self.config.app, name, default)
+            for name, default in (
+                ("mode", "standalone"), ("server_host", "127.0.0.1"),
+                ("server_port", 8766), ("bind_host", "127.0.0.1"),
+                ("auth_token", ""), ("forward_audio", False),
+            )
+        )
+        if self._running and current_network != previous_network:
+            self._notify_user(
+                "网络设置已保存",
+                "角色、服务器地址、令牌或音频转发设置将在重新启动 VoxGo 后生效。",
+                "状态",
+            )
+        current_language = (
+            self.config.translation.source_lang,
+            self.config.translation.target_lang,
+        )
+        if (self._operating_mode == "client" and self._distributed and
+                current_language != previous_language):
+            self._distributed.send_control(
+                "set_languages", source=current_language[0], target=current_language[1],
+            )
 
     def _start_backend_thread(self):
         if self._stopping:
@@ -1322,6 +1533,17 @@ class VoxGoApp:
     def _initialize_backend_services(self):
         apply_game_friendly_thread_priority("startup-loader")
         try:
+            if self._operating_mode == "client":
+                self._backend_ready = True
+                if self._startup_signals:
+                    self._startup_signals.backend_ready.emit()
+                logger.info("Client mode: local recognition and translation initialization skipped")
+                return
+            if self._operating_mode == "server" and len(self.config.app.auth_token) < 16:
+                message = "Configure an authentication token with at least 16 characters in Network settings"
+                if self._startup_signals:
+                    self._startup_signals.backend_failed.emit(message)
+                return
             self._notify_user("语音识别模型", "正在后台加载 Whisper 模型，首次运行可能需要等待", "状态")
             self._speech_recognizer = SpeechRecognizer(
                 recognition_snapshot(self._speech_runtime_config().whisper),
@@ -1360,13 +1582,16 @@ class VoxGoApp:
         signal.signal(signal.SIGTERM, lambda s, f: self._request_shutdown())
 
         self._running = True
-        self._start_speech_worker()
+        self._start_distributed_services()
+        if self._operating_mode != "client":
+            self._start_speech_worker()
 
-        try:
-            self._start_audio_capture()
-        except Exception as e:
-            self._stats["errors"] += 1
-            self._show_audio_startup_warning(e)
+        if self._operating_mode != "client" or self._forward_client_audio:
+            try:
+                self._start_audio_capture()
+            except Exception as e:
+                self._stats["errors"] += 1
+                self._show_audio_startup_warning(e)
 
         from PyQt5.QtCore import QTimer
 
@@ -1560,6 +1785,8 @@ class VoxGoApp:
             logger.debug('First-run telemetry unavailable')
 
     def start(self):
+        self._operating_mode = self.config.app.mode
+        self._forward_client_audio = bool(self.config.app.forward_audio)
         # Basic has its own lifecycle; failure or revocation of Full cannot gate it.
         try:
             from voxgo.analytics.basic import BasicTelemetry
@@ -1646,6 +1873,17 @@ class _WindowedArgumentParser(argparse.ArgumentParser):
 def _parse_args(argv=None):
     parser = _WindowedArgumentParser(description=f"{APP_NAME} game voice translator")
     parser.add_argument("--config", default="", help="Path to config.json")
+    parser.add_argument("--mode", choices=("standalone", "client", "server"), default=None,
+                        help="Operating mode (overrides the config file)")
+    parser.add_argument("--server-host", default=None, help="VoxGo server hostname or IP (client mode)")
+    parser.add_argument("--server-port", type=int, default=None, help="VoxGo server WebSocket port")
+    parser.add_argument("--bind-host", default=None, help="Server bind address (server mode)")
+    parser.add_argument("--auth-token", default=None, help="Shared authentication token")
+    parser.add_argument("--max-clients", type=int, default=None, help="Maximum authenticated server clients")
+    parser.add_argument("--forward-audio", dest="forward_audio", action="store_true", default=None,
+                        help="Capture and forward client audio to the server")
+    parser.add_argument("--no-forward-audio", dest="forward_audio", action="store_false",
+                        help="Disable client-side audio forwarding")
     parser.add_argument("--benchmark-audio", default="", help="Inject a fixed WAV/M4A file instead of capturing a real audio device")
     parser.add_argument("--benchmark-speech-seconds", type=float, default=4.0, help="Speech segment duration per benchmark loop")
     parser.add_argument("--benchmark-gap-seconds", type=float, default=3.0, help="Silent gap after each benchmark segment")
@@ -1709,6 +1947,22 @@ def main(argv=None):
         benchmark_profile=args.benchmark_profile,
         benchmark_asr_impact_mode=args.benchmark_asr_impact_mode,
     )
+    if args.mode is not None:
+        app.config.app.mode = args.mode
+    if args.server_host is not None:
+        app.config.app.server_host = args.server_host
+    if args.server_port is not None:
+        app.config.app.server_port = args.server_port
+    if args.bind_host is not None:
+        app.config.app.bind_host = args.bind_host
+    if args.auth_token is not None:
+        app.config.app.auth_token = args.auth_token
+    if args.max_clients is not None:
+        app.config.app.max_clients = args.max_clients
+    if args.forward_audio is not None:
+        app.config.app.forward_audio = args.forward_audio
+    from voxgo.config.schema import normalize_network_settings
+    normalize_network_settings(app.config)
     app.start()
 
 

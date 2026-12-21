@@ -1,0 +1,10 @@
+{
+  "app": {
+    "mode": "server",
+    "setup_completed": true,
+    "bind_host": "0.0.0.0",
+    "server_port": 8766,
+    "auth_token": "REPLACE_WITH_A_RANDOM_SHARED_TOKEN",
+    "max_clients": 4
+  }
+}

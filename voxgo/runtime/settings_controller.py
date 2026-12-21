@@ -64,6 +64,8 @@ class OverlaySettingsController:
         app.config.app.language = normalize_ui_language(
             getattr(app.config.app, "language", UI_LANGUAGE_ZH)
         )
+        from voxgo.config.schema import normalize_network_settings
+        normalize_network_settings(app.config)
         current_ui_language = app.config.app.language
         app.config.translation = translation_snapshot(translation_config)
         app.config.update = update_config or app.config.update or UpdateSettings()

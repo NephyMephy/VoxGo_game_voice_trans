@@ -221,6 +221,8 @@ class GameOverlay(OverlayPresentation, QWidget):
         self._on_audio_devices_refresh = on_audio_devices_refresh
         self._mobile_status = mobile_status
         self._mobile_action = mobile_action
+        self._network_connected = False
+        self._network_message = ""
         self._on_update_check_requested = on_update_check_requested
         self._on_update_version_ignored = on_update_version_ignored
         self._on_pause_toggle_requested = on_pause_toggle_requested
@@ -1092,6 +1094,9 @@ class GameOverlay(OverlayPresentation, QWidget):
                 self._current_latency_summary(),
                 self,
             )
+            self._settings_dialog.update_network_status(
+                self._network_connected, self._network_message,
+            )
             self._settings_dialog.settings_changed.connect(self._apply_settings)
             self._settings_dialog.presentation_changed.connect(self._apply_presentation_settings)
             self._settings_dialog.model_recovery_requested.connect(self.model_recovery_requested.emit)
@@ -1513,6 +1518,13 @@ class GameOverlay(OverlayPresentation, QWidget):
     def set_model_preparation_progress(self, progress):
         """Thread-safe status delivery; never resurrect a missing subtitle item."""
         self._signals.model_preparation_progress.emit(progress)
+
+    def set_network_status(self, connected: bool, message: str = ""):
+        self._network_connected = bool(connected)
+        self._network_message = str(message or "")[:256]
+        dialog = self._settings_dialog
+        if dialog and dialog.isVisible():
+            dialog.update_network_status(self._network_connected, self._network_message)
 
     def add_translation_with_id(self, item_id: str, original: str, translated: str):
         """线程安全地添加可更新的翻译记录。"""

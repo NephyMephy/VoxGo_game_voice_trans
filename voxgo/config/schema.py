@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+import ipaddress
+import re
 from voxgo.config.models import (
     OverlayConfig as OverlayConfig,
     HotkeyConfig as HotkeyConfig,
@@ -34,6 +36,33 @@ class AppConfig:
     app: RuntimeConfig = None
     debug: DebugConfig = None
     update: UpdateSettings = None
+
+
+OPERATING_MODES = ("standalone", "client", "server")
+
+
+def normalize_network_settings(config):
+    """Validate persisted network settings before they reach socket or UI code."""
+    mode = str(getattr(config.app, "mode", "standalone") or "").strip().lower()
+    config.app.mode = mode if mode in OPERATING_MODES else "standalone"
+    for name, default in (("server_host", "127.0.0.1"), ("bind_host", "127.0.0.1")):
+        value = str(getattr(config.app, name, default) or default).strip()
+        candidate = value.strip("[]")
+        try:
+            ipaddress.ip_address(candidate)
+            valid = True
+        except ValueError:
+            valid = bool(re.fullmatch(r"[A-Za-z0-9.-]{1,253}", candidate))
+        setattr(config.app, name, candidate if valid else default)
+    for name, default, low, high in (("server_port", 8766, 1, 65535), ("max_clients", 4, 1, 64)):
+        try:
+            value = int(getattr(config.app, name, default))
+        except (ValueError, TypeError, OverflowError):
+            value = default
+        setattr(config.app, name, max(low, min(high, value)))
+    token = str(getattr(config.app, "auth_token", "") or "")
+    config.app.auth_token = token[:256]
+    config.app.forward_audio = bool(getattr(config.app, "forward_audio", False))
 
 
 def normalize_language_code(value: str, default: str = "en") -> str:

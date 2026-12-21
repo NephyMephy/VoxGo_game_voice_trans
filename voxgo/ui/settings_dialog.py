@@ -2,6 +2,8 @@
 
 from typing import List, Optional
 from dataclasses import replace
+import asyncio
+import threading
 
 from PyQt5.QtCore import QSignalBlocker, Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
@@ -68,12 +70,14 @@ from voxgo.ui.cinema_settings import CinemaSettings
 from voxgo.config.hotkeys import HOTKEY_ACTIONS, hotkey_conflicts
 from voxgo.config.models import DEFAULT_CPU_THREADS, MAX_CPU_THREADS, normalize_cpu_threads
 from voxgo.runtime.cuda_runtime import uses_gpu_profile
+from voxgo.distributed import DistributedClient
 
 
 class SettingsDialog(QDialog):
     """Graphical settings for overlay and hotkeys."""
 
     settings_changed = pyqtSignal(object, object, object, object, object, object, object)
+    network_test_result = pyqtSignal(str)
     model_recovery_requested = pyqtSignal(bool)
     live_check_requested = pyqtSignal()
     update_now_requested = pyqtSignal()
@@ -125,6 +129,7 @@ class SettingsDialog(QDialog):
         audio_form = self._make_settings_tab(tabs, _tr(self._ui_language, "语音", "Speech"))
         advanced_form = self._make_settings_tab(tabs, _tr(self._ui_language, "高级", "Advanced"))
         help_form = self._make_settings_tab(tabs, _tr(self._ui_language, "说明", "Guide"))
+        network_form = self._make_settings_tab(tabs, _tr(self._ui_language, "网络", "Network"))
         hotkey_form = self._make_settings_tab(tabs, _tr(self._ui_language, "快捷键", "Hotkeys"))
         about_form = self._make_settings_tab(tabs, _tr(self._ui_language, "关于", "About"))
         about_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
@@ -136,6 +141,7 @@ class SettingsDialog(QDialog):
         self._init_speech_controls(audio_form, advanced_form)
 
         self._init_tuning_controls(advanced_form)
+        self._init_network_controls(network_form)
 
         self._init_hotkey_controls(hotkey_form)
 
@@ -144,6 +150,7 @@ class SettingsDialog(QDialog):
         self._init_about_controls(about_form)
         self._init_feedback_controls(tabs)
         self._init_privacy_controls(tabs)
+        self.network_test_result.connect(self._show_network_test_result)
 
         feedback_button = QPushButton(_tr(self._ui_language, "提交反馈", "Submit Feedback"))
         close_button = QPushButton(_tr(self._ui_language, "关闭", "Close"))
@@ -158,6 +165,100 @@ class SettingsDialog(QDialog):
         selected = self.audio_source_selector.mode.currentData() == "process"
         self.audio_device_combo.setEnabled(not selected)
         self.refresh_audio_button.setEnabled(not selected)
+
+    def _init_network_controls(self, form):
+        self.network_mode_combo = QComboBox()
+        for label, value in (
+            (_tr(self._ui_language, "独立运行", "Standalone"), "standalone"),
+            (_tr(self._ui_language, "字幕客户端", "Subtitle client"), "client"),
+            (_tr(self._ui_language, "AI 服务器", "AI server"), "server"),
+        ):
+            self.network_mode_combo.addItem(label, value)
+        self.network_mode_combo.setCurrentIndex(max(
+            0, self.network_mode_combo.findData(getattr(self.app_config, "mode", "standalone")),
+        ))
+        form.addRow(_tr(self._ui_language, "运行模式", "Operating mode"), self.network_mode_combo)
+
+        self.network_host_input = QLineEdit(str(getattr(self.app_config, "server_host", "127.0.0.1")))
+        self.network_host_input.setPlaceholderText("192.168.1.20")
+        form.addRow(_tr(self._ui_language, "服务器地址", "Server address"), self.network_host_input)
+        self.network_port_spin = QSpinBox()
+        self.network_port_spin.setRange(1, 65535)
+        self.network_port_spin.setValue(int(getattr(self.app_config, "server_port", 8766)))
+        form.addRow(_tr(self._ui_language, "服务器端口", "Server port"), self.network_port_spin)
+
+        self.network_bind_input = QLineEdit(str(getattr(self.app_config, "bind_host", "127.0.0.1")))
+        self.network_bind_input.setPlaceholderText("127.0.0.1 or 0.0.0.0")
+        form.addRow(_tr(self._ui_language, "服务器监听地址", "Server bind address"), self.network_bind_input)
+        self.network_clients_spin = QSpinBox()
+        self.network_clients_spin.setRange(1, 64)
+        self.network_clients_spin.setValue(int(getattr(self.app_config, "max_clients", 4)))
+        form.addRow(_tr(self._ui_language, "最大客户端数", "Maximum clients"), self.network_clients_spin)
+
+        self.network_token_input = QLineEdit(str(getattr(self.app_config, "auth_token", "")))
+        self.network_token_input.setEchoMode(QLineEdit.Password)
+        self.network_token_input.setMaxLength(256)
+        self.network_token_input.setPlaceholderText(_tr(
+            self._ui_language, "建议使用至少 32 位随机令牌", "Use a random token of at least 32 characters",
+        ))
+        form.addRow(_tr(self._ui_language, "认证令牌", "Authentication token"), self.network_token_input)
+
+        self.forward_audio_check = QCheckBox(_tr(
+            self._ui_language, "将本机捕获的 PCM 音频转发到服务器",
+            "Forward locally captured PCM audio to the server",
+        ))
+        self.forward_audio_check.setChecked(bool(getattr(self.app_config, "forward_audio", False)))
+        form.addRow(self.forward_audio_check)
+        self.network_note = QLabel(_tr(
+            self._ui_language,
+            "客户端仅渲染字幕；只有启用音频转发时才会启动本机捕获。服务器监听 127.0.0.1 仅接受本机连接；跨电脑连接需在可信局域网中设置监听地址，并配置防火墙。",
+            "Clients only render subtitles. Local capture starts only when audio forwarding is enabled. Binding to 127.0.0.1 accepts this PC only; use a trusted LAN bind address and configure Windows Firewall for other computers.",
+        ))
+        self.network_note.setWordWrap(True)
+        form.addRow(self.network_note)
+        self.network_role_note = QLabel(_tr(
+            self._ui_language,
+            "服务器模式使用本机语音识别和翻译设置。客户端不会加载本地推理模型；服务器模型和提供方需在服务器上配置，字幕外观和快捷键仍由客户端本机控制。",
+            "Server mode uses this PC's speech and translation settings. Client mode does not load local inference models; configure models and providers on the server. Subtitle appearance and hotkeys remain local to each client.",
+        ))
+        self.network_role_note.setWordWrap(True)
+        form.addRow(self.network_role_note)
+        self.network_test_button = QPushButton(_tr(
+            self._ui_language, "测试服务器连接", "Test server connection",
+        ))
+        self.network_test_status = QLabel("")
+        self.network_test_status.setWordWrap(True)
+        test_row = QHBoxLayout()
+        test_row.addWidget(self.network_test_button)
+        test_row.addWidget(self.network_test_status, 1)
+        form.addRow(test_row)
+        self.network_test_button.clicked.connect(self._test_network_connection)
+
+    def _test_network_connection(self):
+        host = self.network_host_input.text().strip()
+        port = self.network_port_spin.value()
+        token = self.network_token_input.text()
+        self.network_test_button.setEnabled(False)
+        self.network_test_status.setText(_tr(self._ui_language, "连接中...", "Connecting..."))
+
+        def test():
+            try:
+                ok, message = asyncio.run(DistributedClient.test_connection(host, port, token))
+            except (OSError, ValueError, RuntimeError) as exc:
+                ok, message = False, str(exc)[:256]
+            self.network_test_result.emit(("OK: " if ok else "Failed: ") + message)
+
+        threading.Thread(target=test, name="network-connection-test", daemon=True).start()
+
+    def _show_network_test_result(self, message):
+        self.network_test_status.setText(message)
+        self.network_test_button.setEnabled(True)
+
+    def update_network_status(self, connected: bool, message: str = ""):
+        status = _tr(self._ui_language, "已连接", "Connected") if connected else _tr(
+            self._ui_language, "未连接", "Disconnected",
+        )
+        self.network_test_status.setText(f"{status}: {message}" if message else status)
 
     def _init_appearance_controls(self, appearance_form):
         self.ui_language_combo = QComboBox()
@@ -1364,6 +1465,13 @@ class SettingsDialog(QDialog):
         self._collect_appearance_values()
         self.app_config.language = normalize_ui_language(self.ui_language_combo.currentData())
         self._ui_language = self.app_config.language
+        self.app_config.mode = str(self.network_mode_combo.currentData() or "standalone")
+        self.app_config.server_host = self.network_host_input.text().strip()
+        self.app_config.server_port = self.network_port_spin.value()
+        self.app_config.bind_host = self.network_bind_input.text().strip() or "127.0.0.1"
+        self.app_config.auth_token = self.network_token_input.text()
+        self.app_config.max_clients = self.network_clients_spin.value()
+        self.app_config.forward_audio = self.forward_audio_check.isChecked()
 
         self._collect_hotkey_values()
         self.debug_config.enabled = self.debug_enabled_check.isChecked()

@@ -18,6 +18,17 @@ class WindowedCliTests(unittest.TestCase):
         self.assertFalse(args.benchmark_game_mode)
         self.assertEqual(remaining, [])
 
+    def test_distributed_mode_arguments_are_parsed(self):
+        args, remaining = _parse_args([
+            "--mode", "client", "--server-host", "192.168.1.20",
+            "--server-port", "8766", "--auth-token", "shared-token",
+        ])
+        self.assertEqual(args.mode, "client")
+        self.assertEqual(args.server_host, "192.168.1.20")
+        self.assertEqual(args.server_port, 8766)
+        self.assertEqual(args.auth_token, "shared-token")
+        self.assertEqual(remaining, [])
+
 
 if __name__ == '__main__':
     unittest.main()

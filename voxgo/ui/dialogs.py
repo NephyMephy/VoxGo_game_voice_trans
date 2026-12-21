@@ -17,6 +17,7 @@ from PyQt5.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QSpinBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -415,6 +416,40 @@ class FirstRunWizard(QDialog):
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         form.addRow(self.wizard_language_label, self.wizard_language_combo)
+        self.wizard_mode_combo = QComboBox()
+        for label, value in (
+            (_tr(self._ui_language, "独立运行", "Standalone"), "standalone"),
+            (_tr(self._ui_language, "字幕客户端", "Subtitle client"), "client"),
+            (_tr(self._ui_language, "AI 服务器", "AI server"), "server"),
+        ):
+            self.wizard_mode_combo.addItem(label, value)
+        self.wizard_mode_combo.setCurrentIndex(max(
+            0, self.wizard_mode_combo.findData(getattr(self.app_config, "mode", "standalone")),
+        ))
+        self.wizard_mode_label = QLabel(_tr(self._ui_language, "运行模式", "Operating mode"))
+        form.addRow(self.wizard_mode_label, self.wizard_mode_combo)
+        self.wizard_server_host = QLineEdit(str(getattr(self.app_config, "server_host", "127.0.0.1")))
+        self.wizard_server_host.setPlaceholderText("192.168.1.20")
+        self.wizard_server_host_label = QLabel(_tr(self._ui_language, "服务器地址", "Server address"))
+        form.addRow(self.wizard_server_host_label, self.wizard_server_host)
+        self.wizard_server_port = QSpinBox()
+        self.wizard_server_port.setRange(1, 65535)
+        self.wizard_server_port.setValue(int(getattr(self.app_config, "server_port", 8766)))
+        self.wizard_server_port_label = QLabel(_tr(self._ui_language, "服务器端口", "Server port"))
+        form.addRow(self.wizard_server_port_label, self.wizard_server_port)
+        self.wizard_auth_token = QLineEdit(str(getattr(self.app_config, "auth_token", "")))
+        self.wizard_auth_token.setEchoMode(QLineEdit.Password)
+        self.wizard_auth_token.setMaxLength(256)
+        self.wizard_auth_token.setPlaceholderText(_tr(
+            self._ui_language, "建议使用至少 32 位随机令牌", "Use a random token of at least 32 characters",
+        ))
+        self.wizard_auth_token_label = QLabel(_tr(self._ui_language, "认证令牌", "Authentication token"))
+        form.addRow(self.wizard_auth_token_label, self.wizard_auth_token)
+        self.wizard_forward_audio = QCheckBox(_tr(
+            self._ui_language, "将本机音频转发到服务器", "Forward local audio to the server",
+        ))
+        self.wizard_forward_audio.setChecked(bool(getattr(self.app_config, "forward_audio", False)))
+        form.addRow(self.wizard_forward_audio)
         layout.addWidget(self.wizard_language_title)
         layout.addWidget(self.wizard_language_note)
         layout.addSpacing(10)
@@ -628,6 +663,17 @@ class FirstRunWizard(QDialog):
             "此选择会立即应用到首次启动向导，并保存为 VoxGo 的界面语言。",
             "This choice applies to the setup wizard immediately and becomes the VoxGo interface language.",
         ))
+        self.wizard_mode_label.setText(_tr(language, "运行模式", "Operating mode"))
+        self.wizard_server_host_label.setText(_tr(language, "服务器地址", "Server address"))
+        self.wizard_server_port_label.setText(_tr(language, "服务器端口", "Server port"))
+        self.wizard_auth_token_label.setText(_tr(language, "认证令牌", "Authentication token"))
+        for index, (zh, en) in enumerate((
+            ("独立运行", "Standalone"), ("字幕客户端", "Subtitle client"), ("AI 服务器", "AI server"),
+        )):
+            self.wizard_mode_combo.setItemText(index, _tr(language, zh, en))
+        self.wizard_forward_audio.setText(_tr(
+            language, "将本机音频转发到服务器", "Forward local audio to the server",
+        ))
 
         self.wizard_translation_title.setText(_tr(language, "先确认翻译接口", "Check Your Translation Provider"))
         self.wizard_translation_note.setText(_tr(
@@ -781,6 +827,14 @@ class FirstRunWizard(QDialog):
 
     def _collect_values(self):
         self.app_config.language = normalize_ui_language(self._ui_language)
+        self.app_config.mode = str(self.wizard_mode_combo.currentData() or "standalone")
+        self.app_config.server_host = self.wizard_server_host.text().strip()
+        self.app_config.server_port = self.wizard_server_port.value()
+        self.app_config.auth_token = self.wizard_auth_token.text()
+        self.app_config.forward_audio = self.wizard_forward_audio.isChecked()
+        if self.app_config.mode == "client":
+            self.debug_config.enabled = self.wizard_debug_check.isChecked()
+            return
         self._collect_translation_values()
         self._collect_audio_values()
         self.debug_config.enabled = self.wizard_debug_check.isChecked()
@@ -824,6 +878,11 @@ class FirstRunWizard(QDialog):
         self.stack.setCurrentIndex(max(0, self.stack.currentIndex() - 1))
 
     def _go_next(self):
+        if self.stack.currentIndex() == 0 and self.wizard_mode_combo.currentData() == "client":
+            self._collect_values()
+            self.stack.setCurrentIndex(self.stack.count() - 1)
+            self._refresh_summary()
+            return
         if self.stack.currentIndex() == 1:
             self._collect_translation_values()
             if (self.translation_config.provider == "local"
@@ -862,19 +921,21 @@ class FirstRunWizard(QDialog):
         if provider == "openai_compatible" and uses_english_source(self._ui_language):
             provider_label = "OpenAI-compatible"
         provider_label = localize_text(self._ui_language, provider_label)
-        audio_label = self.wizard_audio_device_combo.currentText() or _tr(
-            self._ui_language,
-            "自动选择",
-            "Auto select",
+        audio_label = (self.wizard_audio_device_combo.currentText() or _tr(
+            self._ui_language, "自动选择", "Auto select",
+        )) if hasattr(self, "wizard_audio_device_combo") else _tr(
+            self._ui_language, "由服务器处理", "Handled by the server",
         )
         self.wizard_summary_label.setText(
             _tr(
                 self._ui_language,
                 f"翻译服务：{provider_label}\n"
                 f"音频设备：{audio_label}\n"
+                f"运行模式：{self.app_config.mode}\n"
                 f"调试模式：{'开启' if self.debug_config.enabled else '关闭'}",
                 f"Translation provider: {provider_label}\n"
                 f"Audio device: {audio_label}\n"
+                f"Operating mode: {self.app_config.mode}\n"
                 f"Debug mode: {_tr(self._ui_language, '开启', 'On') if self.debug_config.enabled else _tr(self._ui_language, '关闭', 'Off')}",
             )
         )

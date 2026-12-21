@@ -105,6 +105,13 @@ class HotkeyConfig:
 @dataclass
 class RuntimeConfig:
     setup_completed: bool = False
+    mode: str = "standalone"
+    server_host: str = "127.0.0.1"
+    server_port: int = 8766
+    bind_host: str = "127.0.0.1"
+    auth_token: str = ""
+    max_clients: int = 4
+    forward_audio: bool = False
     first_subtitle_at: str = ""
     first_translation_at: str = ""
     subtitle_check_completed: bool = False

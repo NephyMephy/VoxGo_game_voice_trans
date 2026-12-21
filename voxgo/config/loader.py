@@ -38,6 +38,7 @@ from voxgo.config.schema import (
     OverlayConfig,
     RuntimeConfig,
     normalize_whisper_device,
+    normalize_network_settings,
 )
 
 
@@ -110,6 +111,7 @@ def load_config(config_path: str = None, runtime_dir: Path = None) -> AppConfig:
         from voxgo.analytics.migration import initialize_telemetry_v2
         initialize_telemetry_v2(config, Path(runtime_dir))
     migrate_runtime_defaults(config)
+    normalize_network_settings(config)
     sync_language_flow(config)
     apply_language_runtime_policy(config)
     sync_whisper_vad_limit(config)
@@ -221,6 +223,9 @@ def load_user_settings(config: AppConfig, runtime_dir: Path):
     try:
         with open(settings_path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
+        if isinstance(data.get("app"), dict) and "auth_token" in data["app"]:
+            from voxgo.config.secrets import unprotect_secret
+            data["app"]["auth_token"] = unprotect_secret(data["app"]["auth_token"])
         # Old Fast profiles saved their forced 1 as if it were a user choice.
         # New saves omit the retired auto_cpu_threads flag, including manual 1.
         whisper = data.get("whisper", {})
@@ -503,9 +508,17 @@ def save_user_settings(config: AppConfig, runtime_dir: Path):
 
 
 def serialize_user_settings(config: AppConfig) -> dict:
+    from voxgo.config.secrets import protect_secret
     return {
         "app": {
             "setup_completed": bool(getattr(config.app, "setup_completed", False)),
+            "mode": config.app.mode,
+            "server_host": config.app.server_host,
+            "server_port": config.app.server_port,
+            "bind_host": config.app.bind_host,
+            "auth_token": protect_secret(config.app.auth_token),
+            "max_clients": config.app.max_clients,
+            "forward_audio": config.app.forward_audio,
             "first_subtitle_at": getattr(config.app, "first_subtitle_at", ""),
             "first_translation_at": getattr(config.app, "first_translation_at", ""),
             "subtitle_check_completed": bool(getattr(config.app, "subtitle_check_completed", False)),

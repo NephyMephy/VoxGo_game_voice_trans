@@ -1,7 +1,14 @@
 {
   "app": {
     "setup_completed": false,
-    "language": "zh-CN"
+    "language": "zh-CN",
+    "mode": "standalone",
+    "server_host": "127.0.0.1",
+    "server_port": 8766,
+    "bind_host": "127.0.0.1",
+    "auth_token": "",
+    "max_clients": 4,
+    "forward_audio": false
   },
   "audio": {
     "source_mode": "system",
