@@ -34,6 +34,24 @@
 
 [使用指南](docs/guide.md) · [API 与模型配置](docs/guide.md#翻译服务与配置) · [从源码运行](docs/guide.md#从源码运行) · [反馈问题](https://github.com/zxbb1190/VoxGo_game_voice_trans/issues) · [社区](https://voxgo.cn/#community)
 
+双电脑局域网运行说明、配置示例、防火墙步骤和音频转发请查看
+[客户端/服务器模式指南](docs/distributed-mode.md)。可以通过「设置」、`config.json`
+或启动参数选择 `--mode client`、`--mode server`、`--mode standalone`。
+客户端模式不会初始化 Whisper 或本地翻译推理。
+
+便携版编译请使用 Python 3.11 和仓库的 `.venv-win` 环境：
+
+```powershell
+py -3.11 -m venv .venv-win
+.\.venv-win\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv-win\Scripts\python.exe -m pip install pyinstaller==6.11.1
+powershell -ExecutionPolicy Bypass -File scripts/build_portable.ps1
+```
+
+构建产物位于 `release\`，包括 Lite、Full、Full-CUDA 和 CUDA runtime 包。
+当前 PyInstaller 构建仍是同一个 VoxGo 应用，通过启动模式区分客户端、服务器和独立运行，
+尚未生成两个独立的安装程序或两个独立的可执行文件。
+
 欢迎提交 Issue 或 Pull Request。首屏演示将 Windows 字幕截图叠加在《Xonotic》游戏画面上。[画面来源与授权](docs/guide.md#演示画面)
 
 [![XERJ Corpus Hub 贡献者](https://hub.xerj.org/contributors/zxbb1190/badge.svg)](https://hub.xerj.org/contributors/zxbb1190)

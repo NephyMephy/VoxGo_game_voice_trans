@@ -49,7 +49,11 @@ echo 正在启动 VoxGo...
 echo 按 Ctrl+C 停止程序
 echo.
 
-python main.py
+if exist ".venv-win\Scripts\python.exe" (
+    .\.venv-win\Scripts\python.exe main.py %*
+) else (
+    python main.py %*
+)
 
 echo.
 echo ============================================

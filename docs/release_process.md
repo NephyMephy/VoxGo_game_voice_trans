@@ -237,3 +237,14 @@ try {
 ### v0.5.1 验证记录
 
 2026-09-23 已使用本机 Token 文件完成 GitCode v0.5.1 Lite 发布，未上传客户端源码；附件大小为 `137456522` 字节，SHA256 为 `5bade5ef1f90c4eb22e17719bbaadc5edf23d2d65e507b4b9e1ef2660b9468c9`，与 GitHub 正式包一致。中英文官网国内入口已更新并部署。此记录不代表后续版本的镜像或 GitHub Actions Secret 已就绪，每次发版仍须执行上述检查。
+本地构建统一使用 64 位 Python 3.11 的 `.venv-win` 环境。不要用 Python
+3.12 重新创建该环境；固定的 `numpy==1.24.3` 在 3.12 上没有兼容 wheel。
+执行 `install.bat` 或下列命令准备环境后，再运行
+`scripts/build_portable.ps1`：
+
+```powershell
+py -3.11 -m venv .venv-win
+.\.venv-win\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv-win\Scripts\python.exe -m pip install pyinstaller==6.11.1
+powershell -ExecutionPolicy Bypass -File scripts/build_portable.ps1
+```

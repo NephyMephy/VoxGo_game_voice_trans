@@ -35,6 +35,24 @@ Basic usage statistics are always on. You can turn off detailed statistics in Se
 [User guide](docs/en/guide.md) · [API and model settings](docs/en/guide.md#translation-and-configuration) · [Run from source](docs/en/guide.md#run-from-source) · [Report an issue](https://github.com/zxbb1190/VoxGo_game_voice_trans/issues) · [Community](https://voxgo.cn/en/#community)
 
 For two-PC local-network operation, see the [client/server mode guide](docs/distributed-mode.md).
+Client, server, and standalone modes can be selected in Settings, in `config.json`,
+or with `--mode client`, `--mode server`, or `--mode standalone`. Client mode
+does not initialize Whisper or local translation inference.
+
+To build a portable Windows package, use Python 3.11 with the repository's
+`.venv-win` environment and run:
+
+```powershell
+py -3.11 -m venv .venv-win
+.\.venv-win\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv-win\Scripts\python.exe -m pip install pyinstaller==6.11.1
+powershell -ExecutionPolicy Bypass -File scripts/build_portable.ps1
+```
+
+The build outputs Lite, Full, Full-CUDA, and CUDA runtime packages under
+`release\`. The current PyInstaller build is a single VoxGo application:
+distributed client/server behavior is selected at launch, not a separate
+installer or executable.
 
 Issues and pull requests are welcome. The demo pairs VoxGo subtitle captures from Windows with a Xonotic gameplay still. [Image credits and license](docs/en/guide.md#demo-image-credits)
 

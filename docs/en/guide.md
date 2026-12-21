@@ -341,12 +341,55 @@ Some games, anti-cheat systems, exclusive audio mode, remote streaming tools, DR
 
 ## Run from source
 
-From the repository root, double-click `install.bat` to install dependencies, then `run.bat` to launch. You can also run these commands in a terminal.
+On Windows, use 64-bit Python 3.11. Do not use Python 3.12 or newer for a fresh
+source environment: the pinned `numpy==1.24.3` package does not provide a
+compatible wheel for Python 3.12.
+
+From the repository root, create the Windows virtual environment and install dependencies:
 
 ```powershell
-python -m pip install -r requirements.txt
-python main.py
+py -3.11 -m venv .venv-win
+.\.venv-win\Scripts\python.exe -m pip install --upgrade pip
+.\.venv-win\Scripts\python.exe -m pip install -r requirements.txt
 ```
+
+Launch with `run.bat`, or run source mode directly:
+
+```powershell
+.\.venv-win\Scripts\python.exe main.py
+.\.venv-win\Scripts\python.exe main.py --mode client --server-host 192.168.1.20 --server-port 8766 --auth-token YOUR_RANDOM_TOKEN
+.\.venv-win\Scripts\python.exe main.py --mode server --bind-host 0.0.0.0 --server-port 8766 --auth-token YOUR_RANDOM_TOKEN
+.\.venv-win\Scripts\python.exe main.py --mode standalone
+```
+
+You can also use `start-client.bat`, `start-server.bat`, and
+`start-standalone.bat`. Each script prefers a neighboring `VoxGo.exe`; without
+a package it runs the source entry point.
+
+For two-PC LAN setup, firewall rules, and audio forwarding, see the
+[client/server mode guide](../../docs/distributed-mode.md).
+
+### Build a Windows portable package
+
+Complete the virtual environment and dependency setup above, then run:
+
+```powershell
+.\.venv-win\Scripts\python.exe -m pip install pyinstaller==6.11.1
+powershell -ExecutionPolicy Bypass -File .\scripts\build_portable.ps1
+```
+
+Useful build switches include:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build_portable.ps1 -SkipLite
+powershell -ExecutionPolicy Bypass -File .\scripts\build_portable.ps1 -SkipLite -SkipFull
+powershell -ExecutionPolicy Bypass -File .\scripts\build_portable.ps1 -SkipFullCuda -SkipCudaRuntimeZip
+```
+
+Build outputs are placed in `dist\VoxGo` and `release\`. Lite downloads a
+Whisper model on first use; Full packages include cached models. The current
+PyInstaller build remains a single application and uses launch mode to select
+standalone, client, or server behavior.
 
 ### Project layout
 ```text
@@ -369,6 +412,10 @@ VoxGo_game_voice_trans/
 ├── requirements.txt      # Python dependencies
 ├── install.bat           # Windows installer script
 ├── run.bat               # Windows launcher
+├── start-client.bat     # Start subtitle client mode
+├── start-server.bat     # Start AI server mode
+├── start-standalone.bat # Start standalone mode
+├── docs/distributed-mode.md # Two-PC setup and build guide
 ├── assets/voxgo.ico      # Windows desktop/installer icon
 ├── docs/                 # Website and brand assets
 ├── README.md             # Chinese documentation

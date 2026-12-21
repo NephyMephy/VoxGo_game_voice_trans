@@ -367,11 +367,57 @@ python main.py --benchmark-audio tests/assets/pubg_voice_30s.m4a
 
 ## 从源码运行
 
-在仓库根目录双击 `install.bat` 安装依赖，然后双击 `run.bat` 启动。也可以从终端运行以下命令。
+在 Windows 上使用 Python 3.11（推荐 64 位）。不要使用 Python 3.12 或更新版本：
+当前固定版本的 `numpy==1.24.3` 没有对应的 3.12 兼容 wheel。
+
+首次使用时在仓库根目录运行：
 
 ```powershell
-python -m pip install -r requirements.txt
-python main.py
+py -3.11 -m venv .venv-win
+.\.venv-win\Scripts\python.exe -m pip install --upgrade pip
+.\.venv-win\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+然后双击 `run.bat`，或在终端运行：
+
+```powershell
+.\.venv-win\Scripts\python.exe main.py
+.\.venv-win\Scripts\python.exe main.py --mode client --server-host 192.168.1.20 --server-port 8766 --auth-token YOUR_RANDOM_TOKEN
+.\.venv-win\Scripts\python.exe main.py --mode server --bind-host 0.0.0.0 --server-port 8766 --auth-token YOUR_RANDOM_TOKEN
+.\.venv-win\Scripts\python.exe main.py --mode standalone
+```
+
+也可以使用仓库提供的 `start-client.bat`、`start-server.bat` 和
+`start-standalone.bat`。每个脚本会优先使用同目录的 `VoxGo.exe`，没有打包程序时
+使用 `.venv-win` 或系统 `python` 启动源码。
+
+双电脑配置、局域网防火墙和音频转发详见
+[客户端/服务器模式指南](distributed-mode.md)。
+
+### 编译 Windows 便携包
+
+先完成上面的虚拟环境、依赖和可选 CUDA/runtime 准备，再运行：
+
+```powershell
+.\.venv-win\Scripts\python.exe -m pip install pyinstaller==6.11.1
+powershell -ExecutionPolicy Bypass -File .\scripts\build_portable.ps1
+```
+
+常用编译参数：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build_portable.ps1 -SkipLite
+powershell -ExecutionPolicy Bypass -File .\scripts\build_portable.ps1 -SkipLite -SkipFull
+powershell -ExecutionPolicy Bypass -File .\scripts\build_portable.ps1 -SkipFullCuda -SkipCudaRuntimeZip
+```
+
+构建产物位于 `dist\VoxGo` 或 `release\`。完整包可能下载或使用本地 Whisper
+缓存；Lite 包首次运行时会下载模型。编译后可使用：
+
+```powershell
+.\start-client.bat --config config.client.json
+.\start-server.bat --config config.server.json
+.\start-standalone.bat
 ```
 
 ### 项目结构
@@ -395,6 +441,10 @@ VoxGo_game_voice_trans/
 ├── requirements.txt     # Python 依赖
 ├── install.bat          # 安装脚本
 ├── run.bat              # 启动脚本
+├── start-client.bat     # 启动字幕客户端模式
+├── start-server.bat     # 启动 AI 服务器模式
+├── start-standalone.bat # 启动独立模式
+├── docs/distributed-mode.md # 双电脑配置和编译说明
 ├── assets/voxgo.ico     # Windows 桌面/安装器图标
 ├── docs/                # 官网页面和品牌图片
 ├── README_EN.md         # English documentation
